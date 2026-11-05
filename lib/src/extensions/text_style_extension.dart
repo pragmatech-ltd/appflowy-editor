@@ -1,3 +1,4 @@
+import 'package:appflowy_editor/src/editor/block_component/rich_text/appflowy_inline_decoration_span.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -14,13 +15,30 @@ extension TextSpanExtensions on TextSpan {
       style: style ?? this.style,
       children: children ?? this.children,
       recognizer: recognizer ?? this.recognizer,
+      mouseCursor: mouseCursor,
+      onEnter: onEnter,
+      onExit: onExit,
       semanticsLabel: semanticsLabel ?? this.semanticsLabel,
+      semanticsIdentifier: semanticsIdentifier,
+      locale: locale,
+      spellOut: spellOut,
     );
   }
 
+  /// Combines [other] into the style of this span and of its text
+  /// descendants. An [AppFlowyInlineDecorationTextSpan] keeps its own type
+  /// and style, so a decoration drawn with an icon font keeps that font, and
+  /// only follows the font size of [other] (see
+  /// [AppFlowyInlineDecorationTextSpan.resizedFor]).
   TextSpan updateTextStyle(TextStyle? other) {
     if (other == null) {
       return this;
+    }
+    final self = this;
+    if (self is AppFlowyInlineDecorationTextSpan) {
+      final fontSize = other.fontSize;
+
+      return fontSize == null ? self : self.resizedFor(fontSize);
     }
 
     return copyWith(

@@ -2,6 +2,7 @@ import 'dart:math';
 import 'dart:ui';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:appflowy_editor/src/editor/block_component/rich_text/appflowy_inline_offset_map.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -104,7 +105,8 @@ class AppFlowyRichText extends StatefulWidget {
 }
 
 class _AppFlowyRichTextState extends State<AppFlowyRichText>
-    with SelectableMixin {
+    with SelectableMixin
+    implements AppFlowyRichTextOffsetConverter {
   final textKey = GlobalKey();
   final placeholderTextKey = GlobalKey();
 
@@ -113,6 +115,52 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
 
   RenderParagraph? get _placeholderRenderParagraph =>
       placeholderTextKey.currentContext?.findRenderObject() as RenderParagraph?;
+
+  /// Maps document offsets to the text positions of [_renderParagraph] when
+  /// the rendered text holds inline decorations, or null when they are the
+  /// same.
+  AppFlowyInlineOffsetMap? _offsetMap;
+
+  @override
+  int toParagraphOffset(int documentOffset) =>
+      _offsetMap?.toParagraph(documentOffset) ?? documentOffset;
+
+  @override
+  int toDocumentOffset(int paragraphOffset) =>
+      _offsetMap?.toDocument(paragraphOffset) ?? paragraphOffset;
+
+  TextRange _toDocumentRange(TextRange range) =>
+      _offsetMap?.toDocumentRange(range) ?? range;
+
+  /// The paragraph position under [localOffset]. A hit anywhere on a
+  /// decoration returns the start of that decoration, which maps to the
+  /// document offset in front of it, even when bidirectional text puts other
+  /// positions next to it.
+  TextPosition? _paragraphPositionAt(Offset localOffset) {
+    final paragraph = _renderParagraph;
+    if (paragraph == null) {
+      return null;
+    }
+    for (final decoration in _offsetMap?.decorations ?? const <TextRange>[]) {
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(
+          baseOffset: decoration.start,
+          extentOffset: decoration.end,
+        ),
+        boxHeightStyle: BoxHeightStyle.max,
+      );
+      for (final box in boxes) {
+        if (localOffset.dx >= box.left &&
+            localOffset.dx <= box.right &&
+            localOffset.dy >= box.top &&
+            localOffset.dy <= box.bottom) {
+          return TextPosition(offset: decoration.start);
+        }
+      }
+    }
+
+    return paragraph.getPositionForOffset(localOffset);
+  }
 
   TextSpanDecoratorForAttribute? get textSpanDecoratorForAttribute =>
       widget.textSpanDecoratorForCustomAttributes ??
@@ -218,12 +266,15 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
       return null;
     }
 
-    final textPosition = TextPosition(offset: position.offset);
-    double? placeholderCursorHeight =
-        _placeholderRenderParagraph?.getFullHeightForCaret(textPosition);
+    final placeholderTextPosition = TextPosition(offset: position.offset);
+    final textPosition = TextPosition(
+      offset: toParagraphOffset(position.offset),
+    );
+    double? placeholderCursorHeight = _placeholderRenderParagraph
+        ?.getFullHeightForCaret(placeholderTextPosition);
     Offset? placeholderCursorOffset =
         _placeholderRenderParagraph?.getOffsetForCaret(
-              textPosition,
+              placeholderTextPosition,
               Rect.zero,
             ) ??
             Offset.zero;
@@ -270,17 +321,19 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
   @override
   Position getPositionInOffset(Offset start) {
     final offset = _renderParagraph?.globalToLocal(start) ?? Offset.zero;
-    final baseOffset =
-        _renderParagraph?.getPositionForOffset(offset).offset ?? -1;
+    final baseOffset = _paragraphPositionAt(offset)?.offset ?? -1;
 
-    return Position(path: widget.node.path, offset: baseOffset);
+    return Position(
+      path: widget.node.path,
+      offset: toDocumentOffset(baseOffset),
+    );
   }
 
   @override
   Selection? getWordEdgeInOffset(Offset offset) {
     final localOffset = _renderParagraph?.globalToLocal(offset) ?? Offset.zero;
-    final textPosition = _renderParagraph?.getPositionForOffset(localOffset) ??
-        const TextPosition(offset: 0);
+    final textPosition =
+        _paragraphPositionAt(localOffset) ?? const TextPosition(offset: 0);
     final textRange =
         _renderParagraph?.getWordBoundary(textPosition) ?? TextRange.empty;
     final wordEdgeOffset = textPosition.offset <= textRange.start
@@ -288,17 +341,21 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
         : textRange.end;
 
     return Selection.collapsed(
-      Position(path: widget.node.path, offset: wordEdgeOffset),
+      Position(
+        path: widget.node.path,
+        offset: toDocumentOffset(wordEdgeOffset),
+      ),
     );
   }
 
   @override
   Selection? getWordBoundaryInOffset(Offset offset) {
     final localOffset = _renderParagraph?.globalToLocal(offset) ?? Offset.zero;
-    final textPosition = _renderParagraph?.getPositionForOffset(localOffset) ??
-        const TextPosition(offset: 0);
-    final textRange =
-        _renderParagraph?.getWordBoundary(textPosition) ?? TextRange.empty;
+    final textPosition =
+        _paragraphPositionAt(localOffset) ?? const TextPosition(offset: 0);
+    final textRange = _toDocumentRange(
+      _renderParagraph?.getWordBoundary(textPosition) ?? TextRange.empty,
+    );
     final start = Position(path: widget.node.path, offset: textRange.start);
     final end = Position(path: widget.node.path, offset: textRange.end);
 
@@ -307,9 +364,13 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
 
   @override
   Selection? getWordBoundaryInPosition(Position position) {
-    final textPosition = TextPosition(offset: position.offset);
-    final textRange =
-        _renderParagraph?.getWordBoundary(textPosition) ?? TextRange.empty;
+    final textPosition = TextPosition(
+      offset: _offsetMap?.toParagraphAfterDecorations(position.offset) ??
+          position.offset,
+    );
+    final textRange = _toDocumentRange(
+      _renderParagraph?.getWordBoundary(textPosition) ?? TextRange.empty,
+    );
     final start = Position(path: widget.node.path, offset: textRange.start);
     final end = Position(path: widget.node.path, offset: textRange.end);
 
@@ -326,17 +387,25 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
     if (kDebugMode && paragraph?.debugNeedsLayout == true) {
       return [];
     }
-    final textSelection = textSelectionFromEditorSelection(selection);
+    var textSelection = textSelectionFromEditorSelection(selection);
     if (textSelection == null) {
       return [];
     }
-    final rects = paragraph
-        ?.getBoxesForSelection(
-          textSelection,
-          boxHeightStyle: BoxHeightStyle.max,
-        )
-        .map((box) => box.toRect())
-        .toList(growable: false);
+    final offsetMap = _offsetMap;
+    if (offsetMap != null && identical(paragraph, _renderParagraph)) {
+      textSelection = offsetMap.toParagraphSelection(textSelection);
+    }
+    final rects = paragraph == null
+        ? null
+        : offsetMap != null && identical(paragraph, _renderParagraph)
+            ? _boxesWithoutEmptyDecorations(paragraph, textSelection, offsetMap)
+            : paragraph
+                .getBoxesForSelection(
+                  textSelection,
+                  boxHeightStyle: BoxHeightStyle.max,
+                )
+                .map((box) => box.toRect())
+                .toList(growable: false);
     if (rects == null || rects.isEmpty) {
       /// If the rich text widget does not contain any text,
       /// there will be no selection boxes,
@@ -365,6 +434,47 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
     return rects;
   }
 
+  /// The selection boxes of [selection] in [paragraph], without the empty
+  /// boxes that invisible decorations, such as a word joiner, get of their
+  /// own. Empty boxes of the text itself, such as those of empty lines, stay.
+  List<Rect> _boxesWithoutEmptyDecorations(
+    RenderParagraph paragraph,
+    TextSelection selection,
+    AppFlowyInlineOffsetMap offsetMap,
+  ) {
+    final rects = <Rect>[];
+    void addBoxes(int start, int end, {required bool isDecoration}) {
+      if (start >= end) {
+        return;
+      }
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: end),
+        boxHeightStyle: BoxHeightStyle.max,
+      );
+      for (final box in boxes) {
+        final rect = box.toRect();
+        if (!isDecoration || rect.width > 0) {
+          rects.add(rect);
+        }
+      }
+    }
+
+    var cursor = selection.start;
+    for (final decoration in offsetMap.decorations) {
+      final start = max(decoration.start, selection.start);
+      final end = min(decoration.end, selection.end);
+      if (start >= end) {
+        continue;
+      }
+      addBoxes(cursor, start, isDecoration: false);
+      addBoxes(start, end, isDecoration: true);
+      cursor = end;
+    }
+    addBoxes(cursor, selection.end, isDecoration: false);
+
+    return rects;
+  }
+
   @override
   Selection getSelectionInRange(Offset start, Offset end) {
     final delta = widget.node.delta;
@@ -377,15 +487,13 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
     }
     final localStart = _renderParagraph?.globalToLocal(start) ?? Offset.zero;
     final localEnd = _renderParagraph?.globalToLocal(end) ?? Offset.zero;
-    final baseOffset =
-        _renderParagraph?.getPositionForOffset(localStart).offset ?? -1;
-    final extentOffset =
-        _renderParagraph?.getPositionForOffset(localEnd).offset ?? -1;
+    final baseOffset = _paragraphPositionAt(localStart)?.offset ?? -1;
+    final extentOffset = _paragraphPositionAt(localEnd)?.offset ?? -1;
 
     return Selection.single(
       path: widget.node.path,
-      startOffset: baseOffset,
-      endOffset: extentOffset,
+      startOffset: toDocumentOffset(baseOffset),
+      endOffset: toDocumentOffset(extentOffset),
     );
   }
 
@@ -432,11 +540,16 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
 
   Widget _buildRichText(BuildContext context) {
     final textInserts = widget.node.delta!.whereType<TextInsert>();
-    TextSpan textSpan = getTextSpan(textInserts: textInserts);
+    final insertSpans = <(InlineSpan, int)>[];
+    TextSpan textSpan = getTextSpan(
+      textInserts: textInserts,
+      insertSpans: insertSpans,
+    );
     if (widget.textSpanDecorator != null) {
       textSpan = widget.textSpanDecorator!(textSpan);
     }
     textSpan = adjustTextSpan(textSpan);
+    _offsetMap = _buildOffsetMap(insertSpans, textSpan);
 
     return RichText(
       key: textKey,
@@ -453,6 +566,24 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
       textScaler:
           TextScaler.linear(widget.editorState.editorStyle.textScaleFactor),
     );
+  }
+
+  /// Builds the offset map of the rendered [textSpan] from the spans of its
+  /// inserts, or returns null when they hold no decoration or when the
+  /// [AppFlowyRichText.textSpanDecorator] replaced them with spans of another
+  /// length.
+  AppFlowyInlineOffsetMap? _buildOffsetMap(
+    List<(InlineSpan, int)> insertSpans,
+    TextSpan textSpan,
+  ) {
+    final offsetMap = AppFlowyInlineOffsetMap.fromInserts(insertSpans);
+    if (offsetMap == null ||
+        AppFlowyInlineOffsetMap.spanParagraphLength(textSpan) !=
+            offsetMap.paragraphLength) {
+      return null;
+    }
+
+    return offsetMap;
   }
 
   List<Widget> _buildRichTextOverlay(BuildContext context) {
@@ -576,8 +707,11 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
     );
   }
 
+  /// Builds the spans of [textInserts]. When [insertSpans] is given, each
+  /// insert's span is added to it with the insert's length.
   TextSpan getTextSpan({
     required Iterable<TextInsert> textInserts,
+    List<(InlineSpan, int)>? insertSpans,
   }) {
     int offset = 0;
     final textSpans = <InlineSpan>[];
@@ -643,18 +777,18 @@ class _AppFlowyRichTextState extends State<AppFlowyRichText>
         text: textInsert.text,
         style: textStyle,
       );
-      textSpans.add(
-        textSpanDecoratorForAttribute != null
-            ? textSpanDecoratorForAttribute!(
-                context,
-                widget.node,
-                offset,
-                textInsert,
-                textSpan,
-                widget.textSpanDecorator?.call(textSpan) ?? textSpan,
-              )
-            : textSpan,
-      );
+      final insertSpan = textSpanDecoratorForAttribute != null
+          ? textSpanDecoratorForAttribute!(
+              context,
+              widget.node,
+              offset,
+              textInsert,
+              textSpan,
+              widget.textSpanDecorator?.call(textSpan) ?? textSpan,
+            )
+          : textSpan;
+      textSpans.add(insertSpan);
+      insertSpans?.add((insertSpan, textInsert.length));
       offset += textInsert.length;
     }
 

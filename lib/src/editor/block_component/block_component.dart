@@ -41,6 +41,7 @@ export 'paragraph_block_component/paragraph_block_component.dart';
 // quote
 export 'quote_block_component/quote_block_component.dart';
 export 'quote_block_component/quote_character_shortcut.dart';
+export 'rich_text/appflowy_inline_decoration_span.dart';
 export 'rich_text/appflowy_rich_text.dart';
 export 'rich_text/appflowy_rich_text_keys.dart';
 // rich text
