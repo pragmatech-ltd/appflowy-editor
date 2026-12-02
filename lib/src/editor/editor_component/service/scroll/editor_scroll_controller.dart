@@ -240,7 +240,7 @@ class EditorScrollController {
     }
 
     final documentChildCount = editorState.document.root.children.length;
-    final headerOffset = 0;// editorState.showHeader ? 1 : 0;
+    final headerOffset = 0; // editorState.showHeader ? 1 : 0;
     final visibleDocumentIndexes = positions
         .where(
           (ItemPosition position) =>
@@ -252,6 +252,7 @@ class EditorScrollController {
 
     if (visibleDocumentIndexes.isEmpty) {
       visibleRangeNotifier.value = (-1, -1);
+
       return;
     }
 

@@ -69,6 +69,7 @@ class FilePicker implements FilePickerService {
       windowsOptions: fp.WindowsOptions(lockParentWindow: lockParentWindow),
       linuxOptions: fp.LinuxOptions(lockParentWindow: lockParentWindow),
     );
+
     return uri == null
         ? null
         : (uri.scheme == 'file' ? uri.toFilePath() : uri.toString());

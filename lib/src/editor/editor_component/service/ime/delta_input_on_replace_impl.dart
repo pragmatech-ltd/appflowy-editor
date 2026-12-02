@@ -48,6 +48,7 @@ Future<void> onReplace(
       AppFlowyEditorLog.input.debug(
         'skip invalid replacement range: $replacement for node ${node.path}',
       );
+
       return;
     }
 
@@ -145,8 +146,10 @@ _LocalReplacement _replacementForLine(
   required int lineLength,
 }) {
   final localStart = replacement.replacedRange.start - lineStart;
-  final length = replacement.replacedRange.end - replacement.replacedRange.start;
-  final updatedLength = lineLength - length + replacement.replacementText.length;
+  final length =
+      replacement.replacedRange.end - replacement.replacedRange.start;
+  final updatedLength =
+      lineLength - length + replacement.replacementText.length;
 
   return (
     start: localStart,

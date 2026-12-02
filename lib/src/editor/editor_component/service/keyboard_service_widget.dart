@@ -109,6 +109,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   void enable() {
     if (_isTextInputAttachSuppressed) {
       textInputService.close();
+
       return;
     }
     focusNode.requestFocus();
@@ -135,6 +136,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   void enableKeyBoard(Selection selection) {
     if (_isTextInputAttachSuppressed) {
       textInputService.close();
+
       return;
     }
     _attachTextInputService(selection);
@@ -222,6 +224,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       textInputService.close();
       enableIMEShortcuts = true;
       previousSelection = editorState.selection;
+
       return;
     }
 
@@ -254,6 +257,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     if (_isTextInputAttachSuppressed) {
       textInputService.close();
       enableIMEShortcuts = true;
+
       return;
     }
 
@@ -284,6 +288,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
 
   bool get _isTextInputAttachSuppressed {
     final extraInfo = editorState.selectionExtraInfo;
+
     return extraInfo?[selectionExtraInfoDoNotAttachTextService] == true ||
         extraInfo?[selectionExtraInfoDisableMobileToolbarKey] == true;
   }
