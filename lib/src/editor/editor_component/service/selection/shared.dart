@@ -115,8 +115,12 @@ extension EditorStateSelection on EditorState {
       final visibleChildren = <Node>[];
       for (final child in children) {
         final context = child.key.currentContext;
+        if (context == null) {
+          hasInvisibleChildren = true;
+          continue;
+        }
         var isVisible = true;
-        context?.visitAncestorElements((element) {
+        context.visitAncestorElements((element) {
           final widget = element.widget;
           if (widget is Opacity && widget.opacity == 0) {
             isVisible = false;
