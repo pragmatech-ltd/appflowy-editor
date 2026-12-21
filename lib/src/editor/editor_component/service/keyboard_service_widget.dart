@@ -280,7 +280,9 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
         ),
       );
       // disable shortcuts when the IME active
-      enableIMEShortcuts = textEditingValue.composing == TextRange.empty;
+      enableIMEShortcuts =
+          (textInputService.composingTextRange ?? TextRange.empty) ==
+              TextRange.empty;
     } else {
       enableIMEShortcuts = true;
     }

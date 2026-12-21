@@ -216,4 +216,87 @@ void main() {
     final currentSelection = inputService.currentTextEditingValue?.selection;
     assert(currentSelection?.baseOffset == 100);
   });
+
+  testWidgets(
+      'attach shifts the composing range when text before it changed on an earlier line',
+      (tester) async {
+    final inputService = NonDeltaTextInputService(
+      onInsert: (_) async => true,
+      onDelete: (_) async => true,
+      onReplace: (_) async => true,
+      onNonTextUpdate: (_) async => true,
+      onPerformAction: (_) async {},
+    );
+    const composing = TextRange(start: 18, end: 20);
+    inputService.attach(
+      const TextEditingValue(
+        text: 'Buy milk\nCall Annaかな',
+        selection: TextSelection.collapsed(offset: 20),
+        composing: composing,
+      ),
+      const TextInputConfiguration(),
+    );
+
+    inputService.attach(
+      const TextEditingValue(
+        text: 'Buy oat milk\nCall Annaかな',
+        selection: TextSelection.collapsed(offset: 24),
+        composing: composing,
+      ),
+      const TextInputConfiguration(),
+    );
+
+    expect(
+      inputService.composingTextRange,
+      const TextRange(start: 22, end: 24),
+    );
+    expect(
+      TextEditingValue.fromJSON(tester.testTextInput.editingState!).composing,
+      const TextRange(start: 23, end: 25),
+    );
+  });
+
+  testWidgets(
+      'attach does not remap the composing range while an earlier apply still awaits after a later one finished',
+      (tester) async {
+    final pickerClosed = Completer<bool>();
+    var updates = 0;
+    final inputService = NonDeltaTextInputService(
+      onInsert: (_) async => true,
+      onDelete: (_) async => true,
+      onReplace: (_) async => true,
+      onNonTextUpdate: (_) =>
+          ++updates == 1 ? pickerClosed.future : Future.value(true),
+      onPerformAction: (_) async {},
+    );
+    const composing = TextRange(start: 9, end: 11);
+    inputService.attach(
+      const TextEditingValue(
+        text: 'Call Annaかな',
+        selection: TextSelection.collapsed(offset: 11),
+        composing: composing,
+      ),
+      const TextInputConfiguration(),
+    );
+    const update = TextEditingDeltaNonTextUpdate(
+      oldText: ' Call Annaかな',
+      selection: TextSelection.collapsed(offset: 12),
+      composing: TextRange(start: 10, end: 12),
+    );
+    final earlierApply = inputService.apply([update]);
+    await inputService.apply([update]);
+
+    inputService.attach(
+      const TextEditingValue(
+        text: 'Phone Annaかな',
+        selection: TextSelection.collapsed(offset: 12),
+        composing: composing,
+      ),
+      const TextInputConfiguration(),
+    );
+
+    expect(inputService.composingTextRange, composing);
+    pickerClosed.complete(true);
+    await earlierApply;
+  });
 }

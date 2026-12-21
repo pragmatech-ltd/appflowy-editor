@@ -45,21 +45,34 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   // when using gesture to move cursor on mobile, the floating cursor will be visible
   bool _isFloatingCursorVisible = false;
 
+  // The editor passes through intermediate texts while applying IME deltas
+  // (e.g. delete the selection, then insert), so attach must not remap then.
+  // A depth, not a flag: applies overlap when a shortcut handler awaits a
+  // picker. Merges landing meanwhile are not remapped; nothing composes then.
+  int _applyDepth = 0;
+
+  bool get _isApplyingDeltas => _applyDepth > 0;
+
   @override
   Future<bool> apply(List<TextEditingDelta> deltas) async {
     final formattedDeltas = deltas.map((e) => e.format()).toList();
     bool willApply = true;
-    for (final delta in formattedDeltas) {
-      _updateComposing(delta);
-      if (delta is TextEditingDeltaInsertion) {
-        if (!(await onInsert(delta))) willApply = false;
-      } else if (delta is TextEditingDeltaDeletion) {
-        if (!(await onDelete(delta))) willApply = false;
-      } else if (delta is TextEditingDeltaReplacement) {
-        if (!(await onReplace(delta))) willApply = false;
-      } else if (delta is TextEditingDeltaNonTextUpdate) {
-        if (!(await onNonTextUpdate(delta))) willApply = false;
+    _applyDepth++;
+    try {
+      for (final delta in formattedDeltas) {
+        _updateComposing(delta);
+        if (delta is TextEditingDeltaInsertion) {
+          if (!(await onInsert(delta))) willApply = false;
+        } else if (delta is TextEditingDeltaDeletion) {
+          if (!(await onDelete(delta))) willApply = false;
+        } else if (delta is TextEditingDeltaReplacement) {
+          if (!(await onReplace(delta))) willApply = false;
+        } else if (delta is TextEditingDeltaNonTextUpdate) {
+          if (!(await onNonTextUpdate(delta))) willApply = false;
+        }
       }
+    } finally {
+      _applyDepth--;
     }
 
     return willApply;
@@ -70,10 +83,22 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     TextEditingValue textEditingValue,
     TextInputConfiguration configuration,
   ) {
-    final formattedValue = textEditingValue.format();
+    final rawComposing = textEditingValue.composing >> _len;
+    final unmappedValue = textEditingValue.format();
+    final formattedValue = unmappedValue.copyWith(
+      composing: rawComposing
+          .mapTo(
+            _isApplyingDeltas ? null : currentTextEditingValue?.text,
+            unmappedValue.text,
+          )
+          .clampTo(unmappedValue.text.length),
+    );
     if (!formattedValue.isValid() ||
         currentTextEditingValue == formattedValue) {
       return;
+    }
+    if (!_isApplyingDeltas && formattedValue.composing != rawComposing) {
+      composingTextRange = formattedValue.composing << _len;
     }
 
     if (_textInputConnection == null ||
@@ -403,6 +428,33 @@ extension on TextRange {
           start: max(0, start + shiftAmount),
           end: max(0, end + shiftAmount),
         );
+
+  /// Maps this composing range from [oldText], the text the IME last saw, onto
+  /// [newText]: kept when only text after it changed, shifted when only text
+  /// before it changed, cleared when text changed on both sides of it or the
+  /// composed text itself changed.
+  TextRange mapTo(String? oldText, String newText) {
+    if (oldText == null || oldText == newText || !isValid || !isNormalized) {
+      return this;
+    }
+    if (end > oldText.length) {
+      return TextRange.empty;
+    }
+    if (newText.startsWith(oldText.substring(0, end))) {
+      return this;
+    }
+    if (newText.endsWith(oldText.substring(start))) {
+      return shift(newText.length - oldText.length);
+    }
+
+    return TextRange.empty;
+  }
+
+  /// Empty when this range reaches the placeholder or past [length].
+  TextRange clampTo(int length) =>
+      isValid && (start < _len || start > length || end > length)
+          ? TextRange.empty
+          : this;
 }
 
 extension on String {
