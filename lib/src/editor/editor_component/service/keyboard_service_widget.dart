@@ -266,6 +266,11 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       'keyboard service - attach text input service: $textEditingValue',
     );
     if (textEditingValue != null) {
+      final service = textInputService;
+      if (service is NonDeltaTextInputService &&
+          editorState.selectionUpdateReason == SelectionUpdateReason.uiEvent) {
+        service.dropPendingUpdateOnNextAttach();
+      }
       textInputService.attach(
         textEditingValue,
         TextInputConfiguration(

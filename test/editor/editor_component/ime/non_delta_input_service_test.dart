@@ -299,4 +299,122 @@ void main() {
     pickerClosed.complete(true);
     await earlierApply;
   });
+
+  group('NonDeltaTextInputService pending mobile update', () {
+    const window = Duration(milliseconds: 10);
+    const afterWindow = Duration(milliseconds: 20);
+
+    setUp(() {
+      NonDeltaTextInputService.debugInputDebounceOverride = window;
+    });
+
+    tearDown(() {
+      NonDeltaTextInputService.debugInputDebounceOverride = null;
+    });
+
+    NonDeltaTextInputService serviceRecording(
+      List<TextEditingDeltaInsertion> insertions, {
+      bool willApply = true,
+    }) =>
+        NonDeltaTextInputService(
+          onInsert: (insertion) async {
+            insertions.add(insertion);
+
+            return willApply;
+          },
+          onDelete: (_) async => true,
+          onReplace: (_) async => true,
+          onNonTextUpdate: (_) async => true,
+          onPerformAction: (_) async {},
+        );
+
+    testWidgets(
+        'when another editor schedules an update then the pending update is still applied',
+        (tester) async {
+      // given
+      final first = <TextEditingDeltaInsertion>[];
+      final second = <TextEditingDeltaInsertion>[];
+      final firstService = serviceRecording(first);
+      final secondService = serviceRecording(second);
+      firstService
+        ..attach(
+          const TextEditingValue(
+            text: 'Call Anna',
+            selection: TextSelection.collapsed(offset: 9),
+          ),
+          const TextInputConfiguration(),
+        )
+        ..updateEditingValue(
+          const TextEditingValue(
+            text: ' Call Annas',
+            selection: TextSelection.collapsed(offset: 11),
+          ),
+        );
+
+      // when
+      secondService
+        ..attach(
+          const TextEditingValue(
+            text: 'Buy milk',
+            selection: TextSelection.collapsed(offset: 8),
+          ),
+          const TextInputConfiguration(),
+        )
+        ..updateEditingValue(
+          const TextEditingValue(
+            text: ' Buy milks',
+            selection: TextSelection.collapsed(offset: 10),
+          ),
+        );
+      await tester.pump(afterWindow);
+
+      // then
+      expect(first.map((e) => e.textInserted), ['s']);
+      expect(second.map((e) => e.textInserted), ['s']);
+    });
+
+    testWidgets(
+        'when a rebased update is refused then the keyboard gets the merged text back',
+        (tester) async {
+      // given
+      final insertions = <TextEditingDeltaInsertion>[];
+      final service = serviceRecording(insertions, willApply: false)
+        ..attach(
+          const TextEditingValue(
+            text: 'Call Anna',
+            selection: TextSelection.collapsed(offset: 9),
+          ),
+          const TextInputConfiguration(),
+        )
+        ..updateEditingValue(
+          const TextEditingValue(
+            text: ' Call Annas',
+            selection: TextSelection.collapsed(offset: 11),
+          ),
+        );
+      service.attach(
+        const TextEditingValue(
+          text: 'Phone Anna',
+          selection: TextSelection.collapsed(offset: 10),
+        ),
+        const TextInputConfiguration(),
+      );
+
+      // when
+      await tester.pump(afterWindow);
+
+      // then
+      expect(insertions.single.oldText, 'Phone Anna');
+      expect(insertions.single.insertionOffset, 10);
+      const merged = TextEditingValue(
+        text: ' Phone Anna',
+        selection: TextSelection.collapsed(offset: 11),
+      );
+      expect(service.currentTextEditingValue, merged);
+      expect(
+        TextEditingValue.fromJSON(tester.testTextInput.editingState!),
+        merged,
+      );
+    });
+  });
 }

@@ -1,13 +1,18 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_diff.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_input_service.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 // string from flutter callback
 const String _deleteBackwardSelectorName = 'deleteBackward:';
+
+// The IME sends many updates in a row on mobile; they are combined over this window.
+const Duration _mobileInputDebounce = Duration(milliseconds: 10);
 
 class NonDeltaTextInputService extends TextInputService with TextInputClient {
   NonDeltaTextInputService({
@@ -40,7 +45,22 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   TextInputConnection? _textInputConnection;
 
-  final String debounceKey = 'updateEditingValue';
+  // The IME value whose deltas wait in the debounce window, and its timer. Per
+  // service, so another editor's input never cancels this one's.
+  TextEditingValue? _pendingValue;
+  Timer? _pendingTimer;
+
+  // Set right before an attach that follows a tap: that attach drops the
+  // pending update instead of moving it, unless it sends nothing.
+  bool _dropPendingOnNextAttach = false;
+
+  /// Replaces the platform's input debounce so host tests can use a mobile window.
+  @visibleForTesting
+  static Duration? debugInputDebounceOverride;
+
+  Duration get _inputDebounce =>
+      debugInputDebounceOverride ??
+      (PlatformExtension.isMobile ? _mobileInputDebounce : Duration.zero);
 
   // when using gesture to move cursor on mobile, the floating cursor will be visible
   bool _isFloatingCursorVisible = false;
@@ -83,15 +103,21 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     TextEditingValue textEditingValue,
     TextInputConfiguration configuration,
   ) {
+    final dropPending = _dropPendingOnNextAttach;
+    _dropPendingOnNextAttach = false;
     final rawComposing = textEditingValue.composing >> _len;
     final unmappedValue = textEditingValue.format();
+    final rebased =
+        dropPending ? null : _rebasePendingUpdate(unmappedValue, rawComposing);
     final formattedValue = unmappedValue.copyWith(
-      composing: rawComposing
-          .mapTo(
-            _isApplyingDeltas ? null : currentTextEditingValue?.text,
-            unmappedValue.text,
-          )
-          .clampTo(unmappedValue.text.length),
+      composing: rebased != null
+          ? rawComposing.shift(rebased.shift)
+          : rawComposing
+              .mapTo(
+                _isApplyingDeltas ? null : currentTextEditingValue?.text,
+                unmappedValue.text,
+              )
+              .clampTo(unmappedValue.text.length),
     );
     if (!formattedValue.isValid() ||
         currentTextEditingValue == formattedValue) {
@@ -109,10 +135,17 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       );
     }
 
-    Debounce.cancel(debounceKey);
+    if (rebased == null) {
+      _cancelPendingUpdate();
+    } else {
+      _scheduleApply(
+        rebased.value,
+        getTextEditingDeltas(formattedValue, rebased.value),
+      );
+    }
 
     _textInputConnection!
-      ..setEditingState(formattedValue)
+      ..setEditingState(rebased?.value ?? formattedValue)
       ..show();
 
     currentTextEditingValue = formattedValue;
@@ -122,9 +155,80 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     );
   }
 
+  /// Moves the IME update still waiting in the debounce window onto
+  /// [newValue], the editor's text after a change from outside the IME, with
+  /// the same rule as `mapTo` for the text the update touches (its edit,
+  /// selection and composing). Null when nothing is pending, the text did not
+  /// change, or the change reached that text.
+  ({TextEditingValue value, int shift})? _rebasePendingUpdate(
+    TextEditingValue newValue,
+    TextRange editorComposing,
+  ) {
+    final oldValue = currentTextEditingValue;
+    final pending = _pendingValue;
+    if (_isApplyingDeltas ||
+        oldValue == null ||
+        pending == null ||
+        oldValue.text == newValue.text) {
+      return null;
+    }
+
+    final diff = getDiff(
+      oldValue.text,
+      pending.text,
+      pending.selection.extentOffset,
+    );
+    final growth = pending.text.length - oldValue.text.length;
+    var start = diff.start;
+    var end = diff.start + diff.deleted.length;
+    for (final range in [pending.selection, pending.composing]) {
+      if (range.isValid) {
+        start = min(start, range.start);
+        end = max(end, range.end - growth);
+      }
+    }
+    for (final range in [oldValue.selection, editorComposing]) {
+      if (range.isValid) {
+        start = min(start, range.start);
+        end = max(end, range.end);
+      }
+    }
+
+    final touched = TextRange(start: start, end: end)
+        .clampTo(oldValue.text.length)
+        .mapTo(oldValue.text, newValue.text)
+        .clampTo(newValue.text.length);
+    if (!touched.isValid) {
+      return null;
+    }
+    final shift = touched.start - start;
+    // The edit lands where the editor's selection is, so it must have moved with the text.
+    final movedSelection = oldValue.selection.shift(shift);
+    if (newValue.selection.baseOffset != movedSelection.baseOffset ||
+        newValue.selection.extentOffset != movedSelection.extentOffset) {
+      return null;
+    }
+
+    return (
+      value: TextEditingValue(
+        text: newValue.text.replaceRange(
+          touched.start,
+          touched.end,
+          pending.text.substring(start, end + growth),
+        ),
+        selection: pending.selection.shift(shift),
+        composing: pending.composing.shift(shift),
+      ),
+      shift: shift,
+    );
+  }
+
   @override
   void updateEditingValue(TextEditingValue value) {
     if (currentTextEditingValue == value) {
+      // The keyboard undid what is still pending, e.g. a backspace right after a keystroke.
+      _cancelPendingUpdate();
+
       return;
     }
 
@@ -139,24 +243,48 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       return;
     }
 
-    final deltas = getTextEditingDeltas(currentTextEditingValue, value);
-    // On mobile, the IME will send a lot of updateEditingValue events, so we
-    // need to debounce it to combine them together.
-    Debounce.debounce(
-      debounceKey,
-      PlatformExtension.isMobile
-          ? const Duration(milliseconds: 10)
-          : Duration.zero,
-      () async {
-        final oldValue = _currentTextEditingValue?.copyWith();
-        currentTextEditingValue = value;
-        final willApply = await apply(deltas);
-        if (!willApply) {
-          currentTextEditingValue = oldValue;
-          _textInputConnection?.setEditingState(oldValue!);
-        }
-      },
+    _scheduleApply(
+      value,
+      getTextEditingDeltas(currentTextEditingValue, value),
     );
+  }
+
+  // On mobile, the IME will send a lot of updateEditingValue events, so we
+  // need to debounce it to combine them together.
+  void _scheduleApply(TextEditingValue value, List<TextEditingDelta> deltas) {
+    _cancelPendingUpdate();
+    Future<void> applyValue() async {
+      _pendingTimer = null;
+      _pendingValue = null;
+      final oldValue = _currentTextEditingValue?.copyWith();
+      currentTextEditingValue = value;
+      final willApply = await apply(deltas);
+      if (!willApply) {
+        currentTextEditingValue = oldValue;
+        _textInputConnection?.setEditingState(oldValue!);
+      }
+    }
+
+    final debounce = _inputDebounce;
+    if (debounce == Duration.zero) {
+      unawaited(applyValue());
+
+      return;
+    }
+    _pendingValue = value;
+    _pendingTimer = Timer(debounce, applyValue);
+  }
+
+  /// Makes the next [attach] drop the IME update still waiting in the debounce
+  /// window if it sends a new editing state: after a tap moved the caret, the
+  /// keystroke never belongs at the new place.
+  void dropPendingUpdateOnNextAttach() => _dropPendingOnNextAttach = true;
+
+  /// Drops the IME update still waiting in the debounce window.
+  void _cancelPendingUpdate() {
+    _pendingTimer?.cancel();
+    _pendingTimer = null;
+    _pendingValue = null;
   }
 
   @override
